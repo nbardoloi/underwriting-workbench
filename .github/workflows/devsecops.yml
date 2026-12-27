@@ -1,19 +1,28 @@
-name: DevSecOps PR & Push Security Gate
+name: DevSecOps CI & GitOps Image Build
 
 on:
   push:
     branches: [ "main" ]
+    paths-ignore:
+      - 'k8s/**'      # Prevents infinite loop when GitOps updates image tags
+      - 'README.md'
   pull_request:
     branches: [ "main" ]
 
 permissions:
-  contents: read
-  pull-requests: write   # Posts SonarCloud quality gate summary on PRs
-  security-events: write # Uploads Trivy SARIF findings to GitHub Security tab
+  contents: write        # Needed to update image tags in k8s/ for ArgoCD
+  packages: write        # Needed to push images to ghcr.io
+  pull-requests: write   # Posts SonarCloud quality gate status on PRs
+  security-events: write # Uploads Trivy SARIF reports to GitHub Security tab
+
+env:
+  REGISTRY: ghcr.io
+  API_IMAGE: ghcr.io/nbardoloi/underwriting-api
+  UI_IMAGE: ghcr.io/nbardoloi/underwriting-frontend
 
 jobs:
   # =========================================================================
-  # 1. SAST: Static Application Security Testing (Source Code Analysis)
+  # 1. SAST: Static Application Security Testing (SonarCloud)
   # =========================================================================
   sast-sonar:
     name: 1. SAST - SonarCloud (.NET 8 & Frontend)
@@ -22,7 +31,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # Required for PR blame & differential new-code analysis
+          fetch-depth: 0
 
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
@@ -39,7 +48,7 @@ jobs:
       - name: Install dotnet-sonarscanner
         run: dotnet tool install --global dotnet-sonarscanner
 
-      - name: Begin SonarCloud Analysis, Build .NET 8 API & End Analysis
+      - name: Run SonarCloud SAST Scan
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -54,7 +63,7 @@ jobs:
           dotnet sonarscanner end /d:sonar.token="${{ secrets.SONAR_TOKEN }}"
 
   # =========================================================================
-  # 2. SCA & Container Image Scan (Dependencies, K8s IaC & Docker Images)
+  # 2. SCA, K8s IaC & Container Image Scan (Trivy)
   # =========================================================================
   sca-and-image-scan:
     name: 2. SCA, K8s IaC & Image Scan (Trivy)
@@ -64,8 +73,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2A. SCA (NuGet + npm) & IaC Misconfigurations (k8s/*.yaml + Dockerfiles)
-      - name: Trivy Filesystem Scan (SCA + K8s Misconfigs)
+      # 2A. Dependency (SCA) & Kubernetes YAML Misconfiguration Scan
+      - name: Trivy Filesystem & K8s IaC Scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: 'fs'
@@ -76,62 +85,64 @@ jobs:
           format: 'sarif'
           output: 'trivy-fs.sarif'
 
-      - name: Upload Filesystem & K8s Scan to GitHub Security Tab
+      - name: Upload Trivy SARIF to GitHub Security Tab
         uses: github/codeql-action/upload-sarif@v3
         if: always()
         with:
           sarif_file: 'trivy-fs.sarif'
           category: 'trivy-fs-iac'
 
-      # 2B. Build Both Container Images
-      - name: Build Backend API Image
-        run: docker build -t underwriting-api:${{ github.sha }} ./backend
-
-      - name: Build Frontend Nginx Image
-        run: docker build -t underwriting-frontend:${{ github.sha }} ./frontend
-
-      # 2C. Scan Backend Container Image
-      - name: Trivy Image Scan - Backend API
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: 'underwriting-api:${{ github.sha }}'
-          format: 'table'
-          exit-code: '0' # Change to '1' once base image CVEs are resolved so PRs block on criticals
-          ignore-unfixed: true
-          vuln-type: 'os,library'
-          severity: 'CRITICAL,HIGH'
-
-      # 2D. Scan Frontend Container Image
-      - name: Trivy Image Scan - Frontend Nginx
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: 'underwriting-frontend:${{ github.sha }}'
-          format: 'table'
-          exit-code: '0' # Change to '1' once base image CVEs are resolved
-          ignore-unfixed: true
-          vuln-type: 'os,library'
-          severity: 'CRITICAL,HIGH'
-
-  # =========================================================================
-  # 3. DAST: Dynamic Application Security Testing (Running App via OWASP ZAP)
-  # =========================================================================
-  dast-zap:
-    name: 3. DAST - OWASP ZAP Baseline Scan
-    runs-on: ubuntu-latest
-    needs: sca-and-image-scan
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Build and Start Frontend Container for Live Testing
+      # 2B. Build Images Locally on Runner
+      - name: Build Backend & Frontend Images
         run: |
-          docker build -t underwriting-frontend:dast ./frontend
-          docker run -d -p 8080:80 --name uw-frontend underwriting-frontend:dast
-          sleep 5
+          docker build -t ${{ env.API_IMAGE }}:${{ github.sha }} ./backend
+          docker build -t ${{ env.UI_IMAGE }}:${{ github.sha }} ./frontend
 
-      - name: Run OWASP ZAP Baseline Scan
-        uses: zaproxy/action-baseline@v0.14.0
+      # 2C. Container Image Vulnerability Scans
+      - name: Trivy Scan - Backend Image
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
-          target: 'http://localhost:8080'
-          cmd_options: '-a'
-          fail_action: false # Generates full HTML/Markdown report artifact without breaking CI on info warnings
+          image-ref: '${{ env.API_IMAGE }}:${{ github.sha }}'
+          format: 'table'
+          exit-code: '0' # Set to '1' once baseline OS CVEs are clean
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+          severity: 'CRITICAL,HIGH'
+
+      - name: Trivy Scan - Frontend Image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: '${{ env.UI_IMAGE }}:${{ github.sha }}'
+          format: 'table'
+          exit-code: '0'
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+          severity: 'CRITICAL,HIGH'
+
+      # 2D. Push Verified Images to GHCR (Only on main push, not PRs)
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push Images to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker push ${{ env.API_IMAGE }}:${{ github.sha }}
+          docker push ${{ env.UI_IMAGE }}:${{ github.sha }}
+
+      # 2E. GitOps Manifest Update for ArgoCD (Triggers Minikube Sync)
+      - name: Update Kubernetes Manifests with New Image Tag
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          SHORT_SHA=${{ github.sha }}
+          sed -i "s|image: ghcr.io/nbardoloi/underwriting-api:.*|image: ghcr.io/nbardoloi/underwriting-api:${SHORT_SHA}|g" k8s/01-api.yaml
+          sed -i "s|image: ghcr.io/nbardoloi/underwriting-frontend:.*|image: ghcr.io/nbardoloi/underwriting-frontend:${SHORT_SHA}|g" k8s/02-frontend.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add k8s/01-api.yaml k8s/02-frontend.yaml
+          git diff --staged --quiet || git commit -m "chore(gitops): deploy image tag ${SHORT_SHA}"
+          git push

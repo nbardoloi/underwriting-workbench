@@ -1,10 +1,11 @@
 name: DevSecOps CI & GitOps Image Build
 
 on:
+  workflow_dispatch: # Adds the manual "Run workflow" button in GitHub Actions
   push:
     branches: [ "main" ]
     paths-ignore:
-      - 'k8s/**'      # Prevents infinite loop when GitOps updates image tags
+      - 'k8s/**'
       - 'README.md'
   pull_request:
     branches: [ "main" ]
@@ -119,9 +120,9 @@ jobs:
           vuln-type: 'os,library'
           severity: 'CRITICAL,HIGH'
 
-      # 2D. Push Verified Images to GHCR (Only on main push, not PRs)
+      # 2D. Push Verified Images to GHCR (On push to main OR manual Run workflow on main)
       - name: Log in to GitHub Container Registry
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
@@ -129,14 +130,14 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Push Images to GHCR
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         run: |
           docker push ${{ env.API_IMAGE }}:${{ github.sha }}
           docker push ${{ env.UI_IMAGE }}:${{ github.sha }}
 
       # 2E. GitOps Manifest Update for ArgoCD (Triggers Minikube Sync)
       - name: Update Kubernetes Manifests with New Image Tag
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         run: |
           SHORT_SHA=${{ github.sha }}
           sed -i "s|image: ghcr.io/nbardoloi/underwriting-api:.*|image: ghcr.io/nbardoloi/underwriting-api:${SHORT_SHA}|g" k8s/01-api.yaml

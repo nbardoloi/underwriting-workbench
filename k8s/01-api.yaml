@@ -26,7 +26,7 @@ spec:
     spec:
       containers:
         - name: api
-          image: underwriting-api:1.0
+          image: ghcr.io/nbardoloi/underwriting-api:3193d98aad150fd9605a291e5d2c3d780915fea4
           imagePullPolicy: Always
           ports:
             - containerPort: 8080

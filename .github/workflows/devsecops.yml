@@ -11,6 +11,7 @@ on:
     branches: [ "main" ]
 
 permissions:
+  actions: read          # Required by upload-sarif to query workflow run metadata
   contents: write        # Needed to update image tags in k8s/ for ArgoCD
   packages: write        # Needed to push images to ghcr.io
   pull-requests: write   # Posts SonarCloud quality gate status on PRs
@@ -87,8 +88,9 @@ jobs:
           output: 'trivy-fs.sarif'
 
       - name: Upload Trivy SARIF to GitHub Security Tab
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         if: always()
+        continue-on-error: true
         with:
           sarif_file: 'trivy-fs.sarif'
           category: 'trivy-fs-iac'

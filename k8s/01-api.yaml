@@ -27,7 +27,7 @@ spec:
       containers:
         - name: api
           image: underwriting-api:1.0
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           ports:
             - containerPort: 8080
           env:

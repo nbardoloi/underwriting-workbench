@@ -15,7 +15,7 @@ permissions:
   contents: write        # Needed to update image tags in k8s/ for ArgoCD
   packages: write        # Needed to push images to ghcr.io
   pull-requests: write   # Posts SonarCloud quality gate status on PRs
-  security-events: write # Uploads Trivy SARIF reports to GitHub Security tab
+  security-events: write # Uploads SARIF reports to GitHub Security tab
 
 env:
   REGISTRY: ghcr.io
@@ -64,6 +64,23 @@ jobs:
           dotnet build backend/Underwriting.Api.csproj --configuration Release
           dotnet sonarscanner end /d:sonar.token="${{ secrets.SONAR_TOKEN }}"
 
+      - name: Export SonarCloud Findings to SARIF
+        if: always()
+        uses: vmvarela/sonarqube-sarif@v1
+        with:
+          sonar-host-url: https://sonarcloud.io
+          sonar-token: ${{ secrets.SONAR_TOKEN }}
+          project-key: nbardoloi_underwriting-workbench
+          output-file: sonar-sast.sarif
+
+      - name: Upload SAST SARIF to GitHub Security
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: sonar-sast.sarif
+          category: sast-sonarcloud
+
   # =========================================================================
   # 2. SCA, K8s IaC & Container Image Scan (Trivy)
   # =========================================================================
@@ -87,7 +104,7 @@ jobs:
           format: 'sarif'
           output: 'trivy-fs.sarif'
 
-      - name: Upload Trivy SARIF to GitHub Security Tab
+      - name: Upload Trivy FS/IaC SARIF to GitHub Security
         uses: github/codeql-action/upload-sarif@v4
         if: always()
         continue-on-error: true
@@ -101,26 +118,44 @@ jobs:
           docker build -t ${{ env.API_IMAGE }}:${{ github.sha }} ./backend
           docker build -t ${{ env.UI_IMAGE }}:${{ github.sha }} ./frontend
 
-      # 2C. Container Image Vulnerability Scans
+      # 2C. Container Image Vulnerability Scans (SARIF for GitHub Security Tab)
       - name: Trivy Scan - Backend Image
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: '${{ env.API_IMAGE }}:${{ github.sha }}'
-          format: 'table'
-          exit-code: '0' # Set to '1' once baseline OS CVEs are clean
+          format: 'sarif'
+          output: 'trivy-api.sarif'
+          exit-code: '0'
           ignore-unfixed: true
           vuln-type: 'os,library'
           severity: 'CRITICAL,HIGH'
+
+      - name: Upload Backend Image SARIF to GitHub Security
+        uses: github/codeql-action/upload-sarif@v4
+        if: always()
+        continue-on-error: true
+        with:
+          sarif_file: 'trivy-api.sarif'
+          category: 'trivy-image-api'
 
       - name: Trivy Scan - Frontend Image
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: '${{ env.UI_IMAGE }}:${{ github.sha }}'
-          format: 'table'
+          format: 'sarif'
+          output: 'trivy-frontend.sarif'
           exit-code: '0'
           ignore-unfixed: true
           vuln-type: 'os,library'
           severity: 'CRITICAL,HIGH'
+
+      - name: Upload Frontend Image SARIF to GitHub Security
+        uses: github/codeql-action/upload-sarif@v4
+        if: always()
+        continue-on-error: true
+        with:
+          sarif_file: 'trivy-frontend.sarif'
+          category: 'trivy-image-frontend'
 
       # 2D. Push Verified Images to GHCR (On push to main OR manual Run workflow on main)
       - name: Log in to GitHub Container Registry
@@ -141,8 +176,7 @@ jobs:
       - name: Update Kubernetes Manifests with New Image Tag
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         run: |
-          SHORT_SHA=${{ github.sha }}                                     
-          
+          SHORT_SHA=${{ github.sha }}
           sed -E -i "s|(image:[[:space:]]*).*|\1ghcr.io/nbardoloi/underwriting-api:${SHORT_SHA}|g" k8s/01-api.yaml
           sed -E -i "s|(image:[[:space:]]*).*|\1ghcr.io/nbardoloi/underwriting-frontend:${SHORT_SHA}|g" k8s/02-frontend.yaml
           git config user.name "github-actions[bot]"
@@ -151,6 +185,9 @@ jobs:
           git diff --staged --quiet || git commit -m "chore(gitops): deploy image tag ${SHORT_SHA}"
           git push
 
+  # =========================================================================
+  # 3. DAST: Dynamic Application Security Testing (OWASP ZAP)
+  # =========================================================================
   dast-zap-scan:
     name: 3. DAST - OWASP ZAP Baseline Scan
     runs-on: ubuntu-latest
@@ -161,7 +198,7 @@ jobs:
       actions: read
       issues: write
       security-events: write
-      
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -195,7 +232,6 @@ jobs:
           docker run -d --name frontend --network dast-net -p 8080:80 \
             ghcr.io/nbardoloi/underwriting-frontend:${{ github.sha }}
 
-          # Wait until Nginx frontend responds
           for i in {1..15}; do
             if curl -s -o /dev/null http://localhost:8080; then
               echo "Frontend is ready for DAST scan"
@@ -210,12 +246,14 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           target: 'http://localhost:8080'
           rules_file_name: '.zap/rules.tsv'
-          cmd_options: '-a'
+          cmd_options: '-a -J zap-report.json'
           allow_issue_writing: false
           fail_action: false
           artifact_name: 'owasp-zap-dast-report'
+
       - name: Convert ZAP Report to SARIF & Upload to GitHub Security
         if: always()
+        continue-on-error: true
         uses: SvanBoxel/zaproxy-to-ghas@main
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -225,11 +263,4 @@ jobs:
         if: always()
         run: |
           docker rm -f frontend api postgres || true
-          docker network rm dast-net || true                                                                      
-
-      - name: Upload Trivy SARIF Reports to GitHub Security
-        if: always()
-        uses: github/codeql-action/upload-sarif@v4
-        with:
-          sarif_file: .
-          category: sca-iac-container-trivy
+          docker network rm dast-net || true

@@ -141,7 +141,8 @@ jobs:
       - name: Update Kubernetes Manifests with New Image Tag
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         run: |
-          SHORT_SHA=${{ github.sha }}
+          SHORT_SHA=${{ github.sha }}                                     
+          
           sed -E -i "s|(image:[[:space:]]*).*|\1ghcr.io/nbardoloi/underwriting-api:${SHORT_SHA}|g" k8s/01-api.yaml
           sed -E -i "s|(image:[[:space:]]*).*|\1ghcr.io/nbardoloi/underwriting-frontend:${SHORT_SHA}|g" k8s/02-frontend.yaml
           git config user.name "github-actions[bot]"
@@ -149,3 +150,71 @@ jobs:
           git add k8s/01-api.yaml k8s/02-frontend.yaml
           git diff --staged --quiet || git commit -m "chore(gitops): deploy image tag ${SHORT_SHA}"
           git push
+
+  dast-zap-scan:
+    name: 3. DAST - OWASP ZAP Baseline Scan
+    runs-on: ubuntu-latest
+    needs: sca-and-image-scan
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Start Ephemeral App Stack (Postgres + API + Frontend)
+        run: |
+          docker network create dast-net
+
+          docker run -d --name postgres --network dast-net \
+            -e POSTGRES_DB=underwriting \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD=postgres \
+            postgres:16-alpine
+
+          sleep 8
+
+          docker run -d --name api --network dast-net \
+            -e ASPNETCORE_ENVIRONMENT=Development \
+            -e ConnectionStrings__DefaultConnection="Host=postgres;Port=5432;Database=underwriting;Username=postgres;Password=postgres" \
+            ghcr.io/nbardoloi/underwriting-api:${{ github.sha }}
+
+          sleep 5
+
+          docker run -d --name frontend --network dast-net -p 8080:80 \
+            ghcr.io/nbardoloi/underwriting-frontend:${{ github.sha }}
+
+          # Wait until Nginx frontend responds
+          for i in {1..15}; do
+            if curl -s -o /dev/null http://localhost:8080; then
+              echo "Frontend is ready for DAST scan"
+              break
+            fi
+            sleep 2
+          done
+
+      - name: Run OWASP ZAP Baseline Scan
+        uses: zaproxy/action-baseline@v0.15.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          target: 'http://localhost:8080'
+          rules_file_name: '.zap/rules.tsv'
+          cmd_options: '-a'
+          allow_issue_writing: false
+          fail_action: false
+          artifact_name: 'owasp-zap-dast-report'
+
+      - name: Tear Down Ephemeral Containers
+        if: always()
+        run: |
+          docker rm -f frontend api postgres || true
+          docker network rm dast-net || true

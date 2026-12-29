@@ -246,7 +246,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           target: 'http://localhost:8080'
           rules_file_name: '.zap/rules.tsv'
-          cmd_options: '-a -J zap-report.json'
+          cmd_options: '-a' 
           allow_issue_writing: false
           fail_action: false
           artifact_name: 'owasp-zap-dast-report'
@@ -257,7 +257,7 @@ jobs:
         uses: SvanBoxel/zaproxy-to-ghas@main
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          json-file: 'zap-report.json'
+          json-file: 'report_json.json'
 
       - name: Tear Down Ephemeral Containers
         if: always()

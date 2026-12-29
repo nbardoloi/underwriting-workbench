@@ -10,6 +10,10 @@ on:
   pull_request:
     branches: [ "main" ]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false    
+
 permissions:
   actions: read          # Required by upload-sarif to query workflow run metadata
   contents: write        # Needed to update image tags in k8s/ for ArgoCD
@@ -177,13 +181,14 @@ jobs:
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         run: |
           SHORT_SHA=${{ github.sha }}
-          sed -E -i "s|(image:[[:space:]]*).*|\1ghcr.io/nbardoloi/underwriting-api:${SHORT_SHA}|g" k8s/01-api.yaml
-          sed -E -i "s|(image:[[:space:]]*).*|\1ghcr.io/nbardoloi/underwriting-frontend:${SHORT_SHA}|g" k8s/02-frontend.yaml
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main
+          sed -E -i "s|(image:[[:space:]]*).*|\1ghcr.io/nbardoloi/underwriting-api:${SHORT_SHA}|g" k8s/01-api.yaml
+          sed -E -i "s|(image:[[:space:]]*).*|\1ghcr.io/nbardoloi/underwriting-frontend:${SHORT_SHA}|g" k8s/02-frontend.yaml
           git add k8s/01-api.yaml k8s/02-frontend.yaml
           git diff --staged --quiet || git commit -m "chore(gitops): deploy image tag ${SHORT_SHA}"
-          git push
+          git push origin main
 
   # =========================================================================
   # 3. DAST: Dynamic Application Security Testing (OWASP ZAP)

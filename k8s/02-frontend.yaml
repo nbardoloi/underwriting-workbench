@@ -27,7 +27,7 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: ghcr.io/nbardoloi/underwriting-frontend:2c153f680887477bf0ad9c06007f2a985e214638
+          image: ghcr.io/nbardoloi/underwriting-frontend:6b6ea22e1c2b3f1bb0b273b34b1796ad2e6b255c
           imagePullPolicy: Always
           ports:
             - containerPort: 80

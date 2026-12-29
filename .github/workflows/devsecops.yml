@@ -218,3 +218,10 @@ jobs:
         run: |
           docker rm -f frontend api postgres || true
           docker network rm dast-net || true
+          
+      - name: Upload SAST SARIF to GitHub Security
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: sonar-sast.sarif
+          category: sast-sonarcloud
